@@ -987,6 +987,7 @@ pub use websocket::WebsocketUpgrade;
 pub use handler::RequestContextArgument;
 pub use http::Method;
 pub use semver;
+pub use slog;
 
 extern crate dropshot_endpoint;
 
