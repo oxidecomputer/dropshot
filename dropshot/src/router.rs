@@ -790,12 +790,16 @@ fn input_path_to_segments(path: &InputPath) -> Result<Vec<String>, String> {
     path.0
         .split('/')
         .filter(|segment| !segment.is_empty())
-        .map(|segment| match segment {
-            "." | ".." => Err("dot-segments are not permitted".to_string()),
-            _ => Ok(percent_decode_str(segment)
+        .map(|segment| {
+            // Decode before checking: "%2e" is equivalent to "." (RFC 3986
+            // section 6.2.2.2), so "%2e%2e" must be rejected like "..".
+            let decoded = percent_decode_str(segment)
                 .decode_utf8()
-                .map_err(|e| e.to_string())?
-                .to_string()),
+                .map_err(|e| e.to_string())?;
+            match decoded.as_ref() {
+                "." | ".." => Err("dot-segments are not permitted".to_string()),
+                _ => Ok(decoded.into_owned()),
+            }
         })
         .collect()
 }
@@ -1738,6 +1742,84 @@ mod test {
         let segs =
             input_path_to_segments(&"//foo/bar/baz%2fbuzz".into()).unwrap();
         assert_eq!(segs, vec!["foo", "bar", "baz/buzz"]);
+    }
+
+    #[test]
+    fn test_segments_dot_segments() {
+        // Dot-segments are rejected whether or not they are percent-encoded
+        // (RFC 3986 section 6.2.2.2: "%2e" is equivalent to ".").
+        for path in [
+            "/.",
+            "/..",
+            "/./",
+            "/../",
+            "/a/./b",
+            "/a/../b",
+            "/%2e",
+            "/%2E",
+            "/%2e%2e",
+            "/%2E%2E",
+            "/a/%2e/b",
+            "/a/%2E/b",
+            "/a/%2e%2e/b",
+            "/a/%2E%2E/b",
+            "/a/.%2e/b",
+            "/a/%2e./b",
+        ] {
+            assert!(
+                input_path_to_segments(&path.into()).is_err(),
+                "expected {path:?} to be rejected",
+            );
+        }
+
+        // Segments that merely contain dots, or an encoded slash next to
+        // dots, are still accepted.
+        for (path, expected) in [
+            ("/...", vec!["..."]),
+            ("/%2e%2e%2e", vec!["..."]),
+            ("/..a", vec!["..a"]),
+            ("/a..", vec!["a.."]),
+            ("/.hidden", vec![".hidden"]),
+            ("/%2ehidden", vec![".hidden"]),
+            ("/a/%2f/b", vec!["a", "/", "b"]),
+            ("/a/..%2f..", vec!["a", "../.."]),
+            ("/%252e%252e", vec!["%2e%2e"]),
+        ] {
+            assert_eq!(
+                input_path_to_segments(&path.into()).unwrap(),
+                expected,
+                "unexpected result for {path:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn test_lookup_route_dot_segments() {
+        let mut router = HttpRouter::new();
+        router.insert(new_endpoint(
+            new_handler_named("h1"),
+            Method::GET,
+            "/files/{path:.*}",
+        ));
+
+        // Encoded and unencoded dot-segments are rejected identically.
+        for path in
+            ["/files/..", "/files/%2e%2e", "/files/a/%2E%2E/b", "/files/.%2e"]
+        {
+            let error = router
+                .lookup_route_unversioned(&Method::GET, path.into())
+                .unwrap_err();
+            assert_eq!(
+                error.status_code,
+                StatusCode::BAD_REQUEST,
+                "unexpected status for {path:?}",
+            );
+            assert_eq!(error.external_message, "invalid path encoding");
+        }
+        let result = router
+            .lookup_route_unversioned(&Method::GET, "/files/%2e%2e%2e".into())
+            .unwrap();
+        assert_eq!(result.handler.label(), "h1");
     }
 
     #[test]
