@@ -702,9 +702,9 @@ dependencies = [
 
 [[package]]
 name = "expectorate"
-version = "1.3.0"
+version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b772da95a569ac0198446076713b5654aac569583123a7eb6e02d71d9588613b"
+checksum = "f0313e6fcb113411ec70531abaa8c28760a1c7176b0138cc9641b5f3a6f8a5b9"
 dependencies = [
  "atomicwrites",
  "console",
