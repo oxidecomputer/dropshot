@@ -21,7 +21,7 @@
 //! Code that is common to both the server and endpoint macros lives in
 //! `endpoint.rs`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use heck::ToSnakeCase;
 use proc_macro2::TokenStream;
@@ -162,8 +162,9 @@ struct ApiTagConfig {
     // using the path to the dropshot crate determined by the macro invocation.
     #[serde(default)]
     policy: Option<ParseWrapper<syn::Expr>>,
-    // tags is required
-    tags: HashMap<String, ApiTagDetails>,
+    // tags is required. This is a BTreeMap so that the generated code does
+    // not depend on hash iteration order.
+    tags: BTreeMap<String, ApiTagDetails>,
 }
 
 /// A mirror of dropshot's `TagDetails`, used as part of arguments to the
@@ -1793,6 +1794,44 @@ mod tests {
         // Check banned identifiers.
         let banned = [ApiMetadata::DEFAULT_CONTEXT_NAME, DROPSHOT, "my_trait"];
         assert_banned_idents(&file, banned);
+    }
+
+    // Tags are emitted in a stable (sorted) order, so that the generated code
+    // is the same from one build to the next.
+    #[test]
+    fn test_api_trait_tag_config_order() {
+        let (item, errors) = do_trait(
+            quote! {
+                context = Situation,
+                tag_config = {
+                    allow_other_tags = true,
+                    tags = {
+                        zebra = { description = "z" },
+                        mango = { description = "m" },
+                        apple = { description = "a" },
+                        quince = { description = "q" },
+                        banana = { description = "b" },
+                        cherry = { description = "c" },
+                    },
+                },
+            },
+            quote! {
+                pub trait MyTrait {
+                    type Situation;
+
+                    #[endpoint { method = GET, path = "/xyz" }]
+                    async fn handler_xyz(
+                        rqctx: RequestContext<Self::Situation>,
+                    ) -> Result<HttpResponseOk<()>, HttpError>;
+                }
+            },
+        );
+
+        assert!(errors.is_empty());
+        assert_contents(
+            "tests/output/api_trait_tag_config_order.rs",
+            &prettyplease::unparse(&parse_quote! { #item }),
+        );
     }
 
     // Test output for a server with no endpoints.
