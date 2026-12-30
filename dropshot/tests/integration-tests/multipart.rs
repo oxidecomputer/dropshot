@@ -15,6 +15,7 @@ extern crate slog;
 fn api() -> ApiDescription<usize> {
     let mut api = ApiDescription::new();
     api.register(api_multipart).unwrap();
+    api.register(api_multipart_limited).unwrap();
     api
 }
 
@@ -36,6 +37,40 @@ async fn api_multipart(
     }
 
     Ok(Response::builder().status(StatusCode::OK).body(contents.into())?)
+}
+
+fn multipart_error(e: multer::Error) -> HttpError {
+    if let multer::Error::StreamReadFailed(inner) = &e {
+        if let Some(http_err) = inner.downcast_ref::<HttpError>() {
+            return HttpError::for_bad_request(
+                None,
+                http_err.external_message.clone(),
+            );
+        }
+    }
+
+    HttpError::for_bad_request(None, format!("multipart error: {}", e))
+}
+
+#[endpoint {
+    method = POST,
+    path = "/upload_limited",
+    request_body_max_bytes = 1024,
+}]
+async fn api_multipart_limited(
+    _rqctx: RequestContext<usize>,
+    mut body: MultipartBody,
+) -> Result<Response<Body>, HttpError> {
+    let mut total = 0usize;
+    while let Some(field) =
+        body.content.next_field().await.map_err(multipart_error)?
+    {
+        total += field.bytes().await.map_err(multipart_error)?.len();
+    }
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .body(total.to_string().into())?)
 }
 
 #[tokio::test]
@@ -73,6 +108,75 @@ async fn test_multipart_client() {
         .expect("expected success");
     let body = read_string(&mut response).await;
     assert_eq!(body, format!("{}{}", test_string, test_string));
+
+    testctx.teardown().await;
+}
+
+#[tokio::test]
+async fn multipart_under_limit_accepted() {
+    let api = api();
+    let testctx = common::test_setup("multipart_under_limit", api);
+
+    let uri = testctx.client_testctx.url("/upload_limited");
+    let request = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("Content-Type", "multipart/form-data; boundary=Y-BOUNDARY")
+        .body(
+            "--Y-BOUNDARY\r\n\
+            Content-Disposition: form-data; name=\"small\"\r\n\
+            \r\n\
+            hello\r\n\
+            --Y-BOUNDARY--\r\n"
+                .to_owned()
+                .into(),
+        )
+        .expect("attempted to construct invalid request");
+    let mut response = testctx
+        .client_testctx
+        .make_request_with_request(request, http::StatusCode::OK)
+        .await
+        .expect("expected success");
+    let body = read_string(&mut response).await;
+    assert_eq!(body, "5");
+
+    testctx.teardown().await;
+}
+
+#[tokio::test]
+async fn oversized_multipart_body_rejected() {
+    let api = api();
+    let testctx = common::test_setup("multipart_limit", api);
+
+    let uri = testctx.client_testctx.url("/upload_limited");
+    let big_field = "a".repeat(8 * 1024 * 1024);
+    let request = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("Content-Type", "multipart/form-data; boundary=Y-BOUNDARY")
+        .body(
+            format!(
+                "--Y-BOUNDARY\r\n\
+                Content-Disposition: form-data; name=\"big\"\r\n\
+                \r\n\
+                {}\r\n\
+                --Y-BOUNDARY--\r\n",
+                big_field
+            )
+            .into(),
+        )
+        .expect("attempted to construct invalid request");
+    let err = testctx
+        .client_testctx
+        .make_request_with_request(request, http::StatusCode::BAD_REQUEST)
+        .await
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("request body exceeded maximum size of 1024 bytes"),
+        "unexpected error message: {}",
+        err.message
+    );
 
     testctx.teardown().await;
 }

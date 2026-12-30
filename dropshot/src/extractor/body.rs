@@ -82,7 +82,7 @@ pub struct MultipartBody {
 #[async_trait]
 impl ExclusiveExtractor for MultipartBody {
     async fn from_request<Context: ServerContext>(
-        _rqctx: &RequestContext<Context>,
+        rqctx: &RequestContext<Context>,
         request: hyper::Request<crate::Body>,
     ) -> Result<Self, HttpError> {
         let (parts, body) = request.into_parts();
@@ -112,9 +112,10 @@ impl ExclusiveExtractor for MultipartBody {
                     "missing boundary in content-type header".to_string(),
                 )
             })?;
+        let body = StreamingBody::new(body, rqctx.request_body_max_bytes());
         Ok(MultipartBody {
             content: multer::Multipart::new(
-                body.into_data_stream(),
+                body.into_stream(),
                 boundary.to_string(),
             ),
         })
